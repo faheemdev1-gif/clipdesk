@@ -1,3 +1,4 @@
+# Optional self-hosting mode, using a remote PostgreSQL database.
 services:
   clipdesk:
     build: .
@@ -5,12 +6,7 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 3000
-      DB_PATH: /app/data/${DEMO_MODE:-false}.sqlite
     ports:
       - "127.0.0.1:3000:3000"
-    volumes:
-      - clipdesk_data:/app/data
     restart: unless-stopped
     init: true
-volumes:
-  clipdesk_data:

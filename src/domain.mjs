@@ -78,7 +78,7 @@ export function csvParse(text) {
   if (quoted) fail(400,'Unclosed quoted CSV field');
   if (row.length || cell) pushRow();
   if (lines.length < 2) fail(400, 'The file needs a header and at least one data row');
-  if (lines.length > 2001) fail(400, 'Import at most 2,000 rows at once');
+  if (lines.length > 501) fail(400, 'Import at most 500 rows at once');
   const headers = lines.shift().map(x=>x.toLowerCase().trim().replace(/[^a-z0-9]+/g,'_').replace(/^_|_$/g,''));
   if (new Set(headers).size !== headers.length) fail(400,'Duplicate CSV headers');
   return lines.map((r,i)=>{

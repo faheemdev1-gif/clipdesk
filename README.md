@@ -1,178 +1,120 @@
-# Clipdesk v1.0 — clipping operations portal
+# Clipdesk v1.1 — Vercel + Neon PostgreSQL
 
-A self-hosted **single-administrator MVP** for monitoring YouTube clipping campaigns. It provides the application source, persistent database, responsive frontend, backend API, sample data, tests and Docker configuration. It is not a Whop clone and does not impersonate any existing platform.
+This version keeps the existing responsive clipping dashboard and upgrades its persistent backend to PostgreSQL, with a Vercel Functions entry point and protected daily scheduling. **No SQLite file is created on Vercel.** The app remains a single-administrator MVP.
 
-## Quick start (local demo)
+## Deploy to your existing Vercel project
 
-Requirements: Node.js **24 or newer** with its built-in SQLite module. No package installation is required.
+1. Connect the Neon database through **Vercel > Marketplace / Storage**. In the Clipdesk project's **Settings > Environment Variables**, verify that **DATABASE_URL** is present in the Production environment. The integration normally injects it automatically. Never reveal or paste the connection string into public chats, GitHub or browser code.
+2. In your existing local repository, back up your changes and any SQLite data. Copy this release's source over the repository (keep its `.git/`, `.env`, `.env.local` and `data/`). Use the included `.gitignore` to keep secrets out of Git.
+3. Add the following server-only environment variables in the Vercel dashboard. Do not copy the example placeholders verbatim.
+
+| Name | Value / reason |
+| --- | --- |
+| DATABASE_URL | Automatically supplied by Neon; pooled PostgreSQL connection string |
+| ADMIN_USERNAME | `admin` or your chosen login |
+| ADMIN_PASSWORD | Your own new, unique password, minimum 12 characters |
+| DEMO_MODE | `false` for the real, empty workspace |
+| CRON_SECRET | Random secret of 32+ characters (generate with `openssl rand -hex 32`) |
+| YOUTUBE_API_KEY | Google Cloud YouTube Data API v3 key (optional until live sync) |
+| APP_ORIGIN | Leave unset for same-origin detection, or set exactly `https://clipdesk-ten.vercel.app` for that production address |
+
+**Important:** Remove the old `APP_ORIGIN=http://localhost:3000` from Vercel's production variables if you configured it previously. The v1.1 app sets secure cookies automatically on Vercel. The former `DB_PATH` and `SYNC_INTERVAL_MINUTES` settings are no longer used.
+
+4. In Vercel **Settings > Build and Deployment**, set the Framework Preset to **Other**, Root Directory to the repository root, and Node.js to 24.x. The included `vercel.json` specifies the build, static output directory, API routing, function duration, and daily cron. Remove old conflicting build overrides. Fluid compute must remain enabled for the configured 120-second maximum duration.
+5. Push to the GitHub main branch:
 
 ```bash
+git status
+git add .
+git status
+git commit -m "Clipdesk v1.1 - Vercel and Neon PostgreSQL"
+git push origin main
+```
+
+Check that no `.env`, `.env.local` or database file appears in staged files before committing.
+
+6. Open your Vercel deployment after it builds. Browse to **https://clipdesk-ten.vercel.app/health**. On a working deployment it responds with JSON like `{"ok":true,"version":"1.1.0","database":"postgres"}`. Open the site and sign in with the username and password you set. Tables are created automatically when the server initializes; no manual SQL is needed.
+7. For live analytics, enable YouTube Data API v3 in Google Cloud, add an API-restricted key as `YOUTUBE_API_KEY`, and redeploy. Register channels and videos or use recent uploads discovery. Press **Sync statistics**.
+
+### Mode and migration
+
+The app intentionally refuses to switch an existing PostgreSQL workspace between demo and live mode. For a live project use `DEMO_MODE=false` from the start. If you want fictional data, connect a separate empty Neon database and set `DEMO_MODE=true`. No default production password is supplied.
+
+If you already recorded real local data in v1.0, use the optional one-time migration with a *new, empty* live PostgreSQL database:
+
+```bash
+npm ci
+# In .env.local, set the target DATABASE_URL and DEMO_MODE=false
+npm run migrate:sqlite -- /absolute/path/to/your/live.sqlite
+```
+
+The migration copies channels, campaigns, registered videos, reported views and rewards, and tasks in a transaction. It retains IDs and adjusts identity sequences, refuses demo and nonempty destinations, and opens the SQLite source read-only. YouTube public statistics are deliberately not copied; refresh them with the official API. Login sessions, sync logs and local secrets are not migrated. Back up the source first.
+
+### Local development
+
+Use Node.js 24 and run:
+
+```bash
+npm ci
 cp .env.example .env
+# Fill in DATABASE_URL and ADMIN_PASSWORD in the .env file.
 npm start
 ```
 
-Open **http://localhost:3000**. Sign in with the username and password from your `.env` file:
+Visit http://localhost:3000. You can also use Vercel CLI to pull development environment variables into .env.local. Use a separate development database rather than your production records. For local scheduled sync, use the manual button or a trusted external scheduler calling the protected cron endpoint; a permanent setInterval is no longer used.
 
-- Username: `admin`
-- Initial demo password: `change-this-to-a-long-unique-password`
+## Features retained
 
-The example credentials are for a private local demo only. Change the password before any network deployment. The sample data is fictional, does not identify real creator accounts, and makes no live requests. Demo mode is deliberately isolated from live mode.
+- Dashboard: active channels, tracked videos, campaign-reported rewards, milestone queue, campaign budgets and sync activity.
+- Channels: create, edit, archive, pause, delete, filter, CSV/TSV import, duplicate handle guard and official API duplicate-alias check.
+- Campaigns: client labels, USD budgets, per-1,000-view rate and minimum reported view thresholds.
+- Videos: registered Shorts URLs, campaign links, review status, manually reported values and imports.
+- Analytics: individual public YouTube views, likes and comments, timestamped snapshots, recent public upload discovery.
+- Publishing tasks: authorised manual publishing checklist and due dates.
+- Sync logs: persistent runs and a shared PostgreSQL lease preventing concurrent syncs and conflicting mutations.
+- Authentication: Secure/HttpOnly/SameSite cookies, hashed persisted sessions, password-rotation invalidation, origin validation and persistent per-IP login throttling.
+- CSV import and export; normalised import examples in `examples/`.
 
-Windows PowerShell: use `Copy-Item .env.example .env` instead of `cp`.
+## Scheduling, API limitations and acceptable use
 
-To run the checks:
+The included `vercel.json` triggers `GET /api/cron` daily at 03:00 UTC. Set CRON_SECRET in Vercel to authorise it. If the YouTube key is not configured, the job performs maintenance and skips live stats. Manual sync is available after logging in. The daily cadence is chosen for a non-commercial Hobby prototype; the legacy cron configuration is still supported. For a production commercial operation, use a plan or provider that permits commercial use, and set a schedule appropriate for provider quotas and budget. Vercel Hobby is restricted to personal/non-commercial use. A 30-minute schedule requires suitable supporting infrastructure/plan.
 
-```bash
-npm test
-```
+Each sync processes channels in bounded parallel groups, with batched video-stat requests and an approximately 75-second request budget. Incomplete runs show how many videos were deferred; least-recently-synced entries come first on later runs. Very large imports or channel lists may require a background queue for guaranteed completion. Split imports into modest files (maximum 500 rows). No 149-channel production load test has been performed.
 
-## Included functionality
+The application uses authorised official public YouTube Data API endpoints only. No account password storage, browser impersonation, proxy rotation, fabricated views, social account generation or automatic mass publishing is included. Review API Terms and applicable data obligations before use. Public metrics remain separate per video and expire after 29 days; the dashboard combines only internal records and independently imported reported campaign figures. Public YouTube views are not payable views. There is no confirmed authorised Whop/Content Rewards submission or earnings API, so CSV/manual reporting is retained. The app does not directly upload videos, submit Whop clips, verify payments or transfer funds.
 
-| Module | What works |
-| --- | --- |
-| Overview | Counts of registered channels and videos, internal workflow statuses, reported campaign rewards and milestone thresholds, recent runs |
-| Channels | Create, edit, archive, pause, delete, search, CSV/TSV import; exact duplicate prevention; API-based alias duplicate check |
-| Campaigns | Client labels, USD budgets, per-1,000-view rate, minimum reported views, notes and status |
-| Videos | Register YouTube URLs, connect a video to a channel and campaign, edit review status, add manually reported views and rewards |
-| Analytics | Per-video public views, likes, comments, timestamps, cached history and latest uploads discovery |
-| Publishing tasks | Human-approved upload/review checklist, channel and campaign assignment, due date, completion |
-| Sync history | Manual / scheduled official API reads, run outcomes, failures and interruptions |
-| Integrations | Configuration status, campaign report CSV import, downloadable CSV report |
-| Authentication | Single administrator login, server-side hashed session tokens, HttpOnly/SameSite cookies, login throttling, origin checks |
+## CSV formats
 
-## Start a real workspace
+Import UTF-8 CSV/TSV files; register channels before importing campaign submissions. The import is atomic and duplicate URLs are detected.
 
-1. Create a Google Cloud project, enable **YouTube Data API v3**, and create an API key restricted to this API. Use appropriate IP restrictions if hosting with a fixed outbound address.
-2. Copy the example environment file. Set a new password with at least twelve characters and set:
-
-```dotenv
-DEMO_MODE=false
-DB_PATH=./data/live.sqlite
-ADMIN_USERNAME=admin
-ADMIN_PASSWORD=replace-with-your-own-long-unique-password
-YOUTUBE_API_KEY=replace_with_your_actual_api_key
-SYNC_INTERVAL_MINUTES=30
-HOST=127.0.0.1
-PORT=3000
-APP_ORIGIN=http://localhost:3000
-SECURE_COOKIE=false
-```
-
-3. Run `npm start`; log in and register authorised channels with their exact YouTube handle or channel ID.
-4. Create campaigns, register the Shorts already published, or use **Discover** on a channel to list its 50 most recent public uploads. Choose the specific clips that belong to a campaign; discovery does not infer a campaign or classify a video as a Short.
-5. Press **Sync statistics** or wait for the background interval. The service verifies the channel identity before fetching statistics, then batches video IDs (up to 50). Paused/archived channels are skipped. The UI shows the last observed timestamp; missing values are not assumed to be zero.
-6. Import Content Rewards campaign reports, or manually enter reported values on each published video. These fields are kept separate from YouTube counters.
-
-Demo databases cannot be opened in live mode. Use a fresh database path. Do not copy sample rows to a live account.
-
-### API and reporting limitations
-
-- Public statistics use official YouTube Data API endpoints. No Google passwords, browser cookies, proxy rotation, account creation, fake engagement or access-control bypasses are used.
-- Public view counts are not payable views. Campaign qualification is based on the separately entered reported views. The dashboard's reported reward amounts are user-supplied; they are not a Whop account balance, a payment instruction or a verified payout.
-- To avoid cross-owner aggregation of YouTube API data, the application shows public metrics **per video**, while dashboard totals are based on internal records and independently imported campaign reports. Non-authorised public metric snapshots are deleted after 29 days (on access or scheduled cleanup). Keep the app running for regular cleanup; perform deletion/refresh before reading old cached data. Do not use the project to aggregate unrelated channel owners' YouTube API data.
-- No documented, authorised Whop/Content Rewards submission or earnings API was verified. The included integration is a CSV/manual reporting workflow. Automatic Whop submissions, approval and payout synchronisation are **not implemented**. Use any future provider-approved API only after obtaining documentation and the appropriate permissions.
-- No direct publishing API is implemented. Publishing tasks are an internal workflow; uploads are performed in YouTube Studio by an authorised human, then the video link is registered here. A later OAuth-based publisher would require explicit account consent, appropriate permissions, compliant upload controls, and provider review where applicable.
-- This is a private single-admin installation, not a multi-tenant SaaS. It has not been load-tested with 149 channels, audited for production security or tested with a live API key. Live API calls may fail due to quota, wrong handles, provider changes, network outages or missing data. Select an interval suitable for your quota and number of tracked channels; one channel-resolution call is currently made for each active channel with registered videos on each run. Manual sync runs keep their HTTP request open, so set a suitable proxy timeout or rely on background scheduling for large workspaces.
-- Channel references are unique locally. **Check duplicates** resolves aliases using YouTube's public channel identifier and reports conflicts; it never merges records without user action. The button requires a live API key.
-
-### CSV import
-
-Use UTF-8 CSV or TSV. Import up to 2,000 rows per file. Imports are atomic. Examples are in `examples/`.
-
-**Channels**
-
+Channels:
 ```csv
 name,ref,account,niche,status
-Example Channel,@replace-with-a-real-handle,Team A,Education,Active
+Example Channel,@replace-with-real-handle,Team A,Education,Active
 ```
 
-Allowed status: Active, Paused, Archived. Import updates an exact existing handle/ID rather than creating a duplicate. Register each channel before importing campaign submissions.
-
-**Campaign report**
-
+Reports (replace fictional URLs and handles):
 ```csv
 video_url,channel_ref,title,status,reported_views,reward_usd
-https://youtu.be/AbC123dEf45,@replace-with-a-real-handle,Example clip,Submitted,12000,12.00
+https://youtu.be/AbC123dEf45,@replace-with-real-handle,Example clip,Submitted,12000,12.00
 ```
 
-The example is illustrative: replace its URL, handle and values. Content Rewards exports may use different columns. Map them to this schema before importing. `Pending` is mapped to `Submitted`; allowed statuses are Draft, Published, Submitted, Approved, Rejected, Paid. Existing video IDs are updated. The importer accepts a selected campaign ID; otherwise preserves existing assignment (new records are unassigned). Empty report numbers clear the corresponding values. All reward and campaign money fields are USD.
-
-For spreadsheet-injection safety, exported values that begin with a formula-like prefix (including @handles) are prefixed with a single quote. Remove that protection only when normalising a trusted exported handle for import; do not strip it from arbitrary untrusted spreadsheet input.
-
-## Deployment
-
-### Docker (optional)
-
-```bash
-cp .env.example .env
-# Edit the credentials and mode.
-docker compose up -d --build
-```
-
-The Compose file binds the port to localhost by default and stores persistent SQLite data in a named volume. It does not expose the app publicly or enable TLS on its own.
-
-### VPS checklist
-
-- Keep Node behind a TLS-enabled reverse proxy; set `APP_ORIGIN=https://your-domain.example` and `SECURE_COOKIE=true`. Adjust the port mapping and reverse-proxy location as needed.
-- Protect `.env`, the persistent database, backups and server configuration with owner-only permissions. Never commit secrets.
-- Use a long unique password, restrict administrative access, rate-limit requests at the reverse proxy and rotate credentials if exposed.
-- Use one application process per database. SQLite is intentionally chosen to avoid external services for a private MVP. For larger multi-user deployments, implement PostgreSQL, separate worker queues, account roles and tenant isolation.
-- Back up SQLite using its safe online backup mechanism, or stop the process and back up the database including any WAL/SHM sidecars consistently. Restore to a new path and validate before switching.
-- Ensure backups containing public API data expire within the applicable retention period. Keep logs free of credentials. Test restoration.
-- Review YouTube and Content Rewards terms, privacy notices, consent, data-retention policies, campaign rules and local privacy requirements before production use.
-
-## Source structure
-
-```
-clipdesk/
-  public/              HTML, CSS and browser JavaScript
-  src/
-    server.mjs         HTTP server, authentication, REST API, scheduler
-    db.mjs             SQLite schema, transactions and demo data
-    domain.mjs         Validation, identifiers and CSV parsing
-    youtube.mjs        Public YouTube API client, snapshots and retention
-  test/                API and frontend markup tests
-  examples/            Normalised CSV templates
-  .env.example         Server configuration
-  Dockerfile
-  compose.yaml
-  package.json
-```
-
-The project deliberately uses native Node.js HTTP and SQLite with a dependency-free browser frontend. This differs from a React/PostgreSQL/Redis stack discussed during planning, in order to deliver a simpler self-contained runnable MVP. It is straightforward to split out the frontend or migrate the database and queue for a later production architecture.
-
-## API reference
-
-All routes except health, session and login require the authenticated session cookie. Write routes use JSON and check request origin.
-
-| Endpoint | Methods |
-| --- | --- |
-| /health | GET |
-| /api/session | GET |
-| /api/login, /api/logout | POST |
-| /api/state | GET |
-| /api/channels, /api/campaigns, /api/videos, /api/tasks | POST |
-| /api/{entity}/{id} | PUT, DELETE |
-| /api/channels/{id}/recent | GET |
-| /api/channels/check-duplicates | POST |
-| /api/videos/{id}/history | GET |
-| /api/videos/{id}/report | PUT |
-| /api/sync | POST (optional channel_id) |
-| /api/import/channels | POST (text) |
-| /api/import/rewards | POST (text, optional campaign_id) |
-| /api/export | GET |
+Select the associated campaign in the import dialog. Map your authorised Content Rewards export onto these columns. Payments are imported as USD amounts; Pending maps to Submitted. Empty number cells clear the corresponding report values. For spreadsheet-injection safety, exports prefix formula-like text with a single quote, including @handles; carefully normalise trusted exports before reimporting.
 
 ## Verification
 
-Run `npm test`: the test suite uses real HTTP and in-memory SQLite, with a mocked YouTube API response. It tests login and session revocation, origin checks, duplicate registration, campaigns/videos/tasks, CSV import atomicity, public metrics versus reported figures, CSV export, retention purge, cascade deletion, isolated demo mode, frontend render templates and escape handling. Syntax checks also pass.
+```bash
+npm ci
+npm test
+npm run build
+```
 
-A full browser interaction test was not possible in the build environment because Chromium's executable was missing. Do a desktop/mobile browser acceptance test and a live-key integration test before using real client records.
+Tests run the HTTP routes against an isolated embedded PostgreSQL engine (PGlite), mock official-shaped YouTube responses, and verify PostgreSQL schema, sessions, CRUD, imports, report separation, duplicate checks, data retention, Vercel rewrites and scheduled endpoint authorization, database lease, demo isolation and frontend render templates. No real Neon credential or YouTube key is required for these tests. The production pg driver is included but the actual Vercel/Neon deployment and browser interactions remain to be verified on your account.
 
-Helpful official documentation:
-
+Useful references:
+- https://vercel.com/docs/functions/runtimes/node-js
+- https://vercel.com/docs/storage
+- https://vercel.com/docs/schedules/cron-jobs
+- https://vercel.com/legal/terms
 - https://developers.google.com/youtube/data/reference/rest/v3/videos/list
-- https://developers.google.com/youtube/data/reference/rest/v3/channels/list
-- https://developers.google.com/youtube/data/reference/rest/v3/playlistItems/list
 - https://developers.google.com/youtube/terms/developer-policies
-- https://contentrewards.com/articles/how-to-report-ugc-campaign-results-to-clients
-- https://docs.whop.com/api-reference/overview

@@ -1,19 +1,20 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from '../src/server.mjs';
+import { createApp,createLocalServer } from '../src/server.mjs';
+import { testDb } from '../test-support/database.mjs';
 import { videoId, channelRef, csvParse, csvCell } from '../src/domain.mjs';
 import { purgePublicData } from '../src/youtube.mjs';
-const config={host:'127.0.0.1',port:0,dbPath:':memory:',demo:false,username:'admin',password:'test-password-123',secureCookie:false,origin:'',apiKey:'mock-api-key',interval:30};
+const config={host:'127.0.0.1',port:0,demo:false,vercel:false,cronSecret:'test-cron-secret-12345',username:'admin',password:'test-password-123',secureCookie:false,origin:'',apiKey:'mock-api-key',interval:1440};
 const YTCHANNEL='UC'+'a'.repeat(22), VID='AbC123dEf45';
-let app,base,cookie,channel,campaign,video;
+let app,server,base,cookie,channel,campaign,video;
 let mockCalls=[];
 const mockFetch=async url=>{
   mockCalls.push(url.pathname);
   const items=url.pathname.endsWith('/channels')?[{id:YTCHANNEL,contentDetails:{relatedPlaylists:{uploads:'UUabcdefghijklmnopqrstuv'}}}]:url.pathname.endsWith('/playlistItems')?[{snippet:{title:'Sample clip'},contentDetails:{videoId:VID}}]:[{id:VID,snippet:{channelId:YTCHANNEL},statistics:{viewCount:'1234',likeCount:'31',commentCount:'9'}}];
   return new Response(JSON.stringify({items}),{status:200,headers:{'Content-Type':'application/json'}});
 };
-before(async()=>{app=createApp(config,mockFetch);await new Promise(r=>app.server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+app.server.address().port;});
-after(async()=>app.close());
+before(async()=>{app=await createApp(config,{db:testDb(),fetchImpl:mockFetch});server=createLocalServer(app);await new Promise(r=>server.listen(0,'127.0.0.1',r));base='http://127.0.0.1:'+server.address().port;});
+after(async()=>{await new Promise(r=>server.close(r));await app.close();});
 async function call(path,method='GET',body,auth=true,origin){
   const res=await fetch(base+path,{method,headers:{...(auth&&cookie?{Cookie:cookie}:{}),...(body===undefined?{}:{'Content-Type':'application/json'}),...(origin?{Origin:origin}:{})},body:body===undefined?undefined:JSON.stringify(body)});
   return {status:res.status,data:res.headers.get('content-type')?.includes('json')?await res.json():await res.text(),headers:res.headers};
@@ -76,8 +77,8 @@ test('checks channel aliases without merging records',async()=>{
   assert.equal((await call('/api/state')).data.channels.length,2);
 });
 test('retention purge and cascade deletion',async()=>{
-  app.db.prepare('INSERT INTO metrics(video_id,views,recorded_at) VALUES (?,?,?)').run(video,33,new Date(Date.now()-31*86400000).toISOString());
-  purgePublicData(app.db);assert.equal((await call('/api/videos/'+video+'/history')).data.length,1);
+  await app.db.run('INSERT INTO metrics(video_id,views,recorded_at) VALUES (?,?,?)',video,33,new Date(Date.now()-31*86400000).toISOString());
+  await purgePublicData(app.db);assert.equal((await call('/api/videos/'+video+'/history')).data.length,1);
   assert.equal((await call('/api/channels/'+channel,'DELETE')).status,200);
   assert.equal((await call('/api/state')).data.videos.length,0);
   assert.equal((await call('/api/state')).data.tasks.length,0);
@@ -87,10 +88,29 @@ test('logout revokes session',async()=>{
   assert.equal((await call('/api/state')).status,401);
 });
 test('demo mode creates fictional records and blocks real sync',async()=>{
-  const d=createApp({...config,demo:true,apiKey:''});
-  await new Promise(r=>d.server.listen(0,'127.0.0.1',r));const b='http://127.0.0.1:'+d.server.address().port;
+  const d=await createApp({...config,demo:true,apiKey:''},{db:testDb()});
+  const ds=createLocalServer(d);await new Promise(r=>ds.listen(0,'127.0.0.1',r));const b='http://127.0.0.1:'+ds.address().port;
   try{const a=await fetch(b+'/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'admin',password:config.password})});const c=a.headers.get('set-cookie').split(';')[0];
   const s=await fetch(b+'/api/state',{headers:{Cookie:c}}).then(x=>x.json());assert.ok(s.config.demo);assert.equal(s.videos.length,12);
   const r=await fetch(b+'/api/sync',{method:'POST',headers:{Cookie:c,'Content-Type':'application/json'},body:'{}'});assert.equal(r.status,400);
-  }finally{await d.close();}
+  }finally{await new Promise(r=>ds.close(r));await d.close();}
+});
+
+test('Vercel rewrite path, health, and secure daily cron endpoint',async()=>{
+  const h=await app.handler(new Request('https://clipdesk-ten.vercel.app/api/handler?__clipdesk_path=health'));
+  assert.equal(h.status,200);assert.equal((await h.json()).database,'postgres');
+  const login=await app.handler(new Request('https://clipdesk-ten.vercel.app/api/handler?__clipdesk_path=login',{method:'POST',headers:{'Content-Type':'application/json','Origin':'https://clipdesk-ten.vercel.app'},body:JSON.stringify({username:'admin',password:config.password})}));
+  assert.equal(login.status,200);
+  const c=login.headers.get('set-cookie').split(';')[0];
+  const state=await app.handler(new Request('https://clipdesk-ten.vercel.app/api/handler?__clipdesk_path=state',{headers:{cookie:c}}));assert.equal(state.status,200);
+  assert.equal((await app.handler(new Request('https://clipdesk-ten.vercel.app/api/cron'))).status,401);
+  assert.equal((await app.handler(new Request('https://clipdesk-ten.vercel.app/api/cron',{headers:{Authorization:'Bearer '+config.cronSecret}}))).status,200);
+});
+test('database lease blocks cross-instance conflicting sync and edits',async()=>{
+  await app.db.run("UPDATE sync_lease SET expires=?,token='fixture' WHERE name='youtube'",Date.now()+60000);
+  const login=await call('/api/login','POST',{username:'admin',password:config.password},false);cookie=login.headers.get('set-cookie').split(';')[0];
+  try{
+    assert.equal((await call('/api/sync','POST',{})).status,409);
+    assert.equal((await call('/api/channels','POST',{name:'Blocked',ref:'@blocked'})).status,409);
+  }finally{await app.db.run("UPDATE sync_lease SET expires=0,token='' WHERE name='youtube'");}
 });
